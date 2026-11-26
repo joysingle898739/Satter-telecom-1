@@ -68,7 +68,7 @@ import {
   waitForPendingWrites
 } from 'firebase/firestore';
 
-const OWNER_EMAILS = ['abduelsattertelecom@gmail.com', 'joysingle2018@gmail.com'];
+const OWNER_EMAILS = ['abduelsattertelecom@gmail.com', 'joysingle2018@gmail.com', 'mdsattermia009@gmail.com'];
 
 // --- Types ---
 export interface MobileItem {

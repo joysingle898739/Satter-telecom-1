@@ -7,7 +7,11 @@ service cloud.firestore {
     }
     
     function isOwner() {
-      return signedIn() && (request.auth.token.email.lower() == 'abduelsattertelecom@gmail.com' || request.auth.token.email.lower() == 'joysingle2018@gmail.com');
+      return signedIn() && (
+        request.auth.token.email.lower() == 'abduelsattertelecom@gmail.com' ||
+        request.auth.token.email.lower() == 'joysingle2018@gmail.com' ||
+        request.auth.token.email.lower() == 'mdsattermia009@gmail.com'
+      );
     }
     
     function isAdmin() {
