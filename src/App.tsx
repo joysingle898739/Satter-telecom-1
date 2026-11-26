@@ -83,6 +83,7 @@ export interface MobileItem {
   purchaseDate: string;
   status: 'stock' | 'sold';
   quantity?: number;
+  imeis?: string[];
   sellingPrice?: number;
   sellingDate?: string;
   salePrice?: number;
@@ -127,6 +128,7 @@ export interface SaleRecord {
   purchasePrice: number;
   sellingPrice: number;
   quantity: number;
+  soldImeis?: string[];
   profit: number;
   date: string;
   soldBy?: { email: string; name: string };
@@ -183,6 +185,19 @@ const getMobileQty = (m: MobileItem): number => {
     return Math.max(0, Math.floor(m.quantity));
   }
   return m.status === 'sold' ? 0 : 1;
+};
+
+const getMobileImeis = (m: MobileItem): string[] => {
+  if (Array.isArray(m.imeis)) {
+    return m.imeis.map(s => String(s).trim()).filter(Boolean);
+  }
+  if (m.imei && m.imei.trim()) {
+    return m.imei
+      .split(/[\n,]+/)
+      .map(s => s.trim())
+      .filter(Boolean);
+  }
+  return [];
 };
 
 // --- Confirm Dialog Context ---
@@ -634,7 +649,7 @@ export default function App() {
           price: m.showToCustomers !== false ? (m.salePrice || null) : null,
           qty: isSold ? 0 : mQty,
           sold: isSold,
-          soldAt: m.sellingDate,
+          ...(m.sellingDate ? { soldAt: m.sellingDate } : {}),
           visible: m.showToCustomers !== false,
           updatedAt: Date.now()
         };
@@ -1453,9 +1468,11 @@ function MobileManagementSection({ data, user, role, showToast, onOpenAdd, onEdi
   );
 
   const filtered = data.mobiles.filter((m: MobileItem) => {
+    const q = search.toLowerCase();
     const matches =
-      m.model.toLowerCase().includes(search.toLowerCase()) ||
-      (m.imei || '').toLowerCase().includes(search.toLowerCase());
+      m.model.toLowerCase().includes(q) ||
+      (m.imei || '').toLowerCase().includes(q) ||
+      getMobileImeis(m).some(im => im.toLowerCase().includes(q));
     const qty = getMobileQty(m);
     if (filterStatus === 'stock') return matches && m.status === 'stock' && qty > 0;
     if (filterStatus === 'sold') return matches && (m.status === 'sold' || qty === 0);
@@ -1489,10 +1506,16 @@ function MobileManagementSection({ data, user, role, showToast, onOpenAdd, onEdi
         1,
         matchingSales.reduce((acc: number, s: SaleRecord) => acc + (s.quantity || 1), 0)
       );
+      const restoredImeis = [
+        ...getMobileImeis(m),
+        ...matchingSales.flatMap((s: SaleRecord) => s.soldImeis || [])
+      ];
       const batch = writeBatch(db);
       batch.set(doc(db, 'mobiles', m.id), {
         ...restMobile,
         quantity: restoredQty,
+        imeis: restoredImeis,
+        imei: restoredImeis.join(', '),
         status: 'stock',
         updatedBy: user.email,
         updatedAt: Date.now()
@@ -1651,7 +1674,33 @@ function MobileManagementSection({ data, user, role, showToast, onOpenAdd, onEdi
                         বিক্রি: ৳{m.sellingPrice.toLocaleString('en-US')} ({m.sellingDate})
                       </span>
                     )}
-                    {m.imei && <span className="font-mono text-[11px] text-slate-500">IMEI: {m.imei}</span>}
+                    {(() => {
+                      const stockImeis = getMobileImeis(m);
+                      const soldImeisForCard: string[] = isOut
+                        ? (data.sales as SaleRecord[])
+                            .filter((s) => s.type === 'mobile' && s.itemId === m.id)
+                            .flatMap((s) => s.soldImeis || [])
+                        : [];
+                      const displayImeis: string[] = stockImeis.length > 0 ? stockImeis : soldImeisForCard;
+                      if (displayImeis.length === 0) return null;
+                      if (displayImeis.length === 1) {
+                        return (
+                          <span className="font-mono text-[11px] text-slate-600 bg-slate-100 px-2 py-0.5 rounded-lg">
+                            {isOut && stockImeis.length === 0 ? 'বিক্রিত IMEI: ' : 'IMEI: '}
+                            {displayImeis[0]}
+                          </span>
+                        );
+                      }
+                      return (
+                        <div className="w-full flex flex-wrap gap-1 pt-0.5">
+                          {displayImeis.map((im: string, idx: number) => (
+                            <span key={idx} className="font-mono text-[11px] text-slate-600 bg-slate-100 px-2 py-0.5 rounded-lg">
+                              #{idx + 1} {im}
+                            </span>
+                          ))}
+                        </div>
+                      );
+                    })()}
                   </div>
                   {m.note && <p className="text-xs text-slate-500 bg-slate-50 px-3 py-1.5 rounded-xl">{m.note}</p>}
                 </div>
@@ -2161,9 +2210,15 @@ function AccountingSection({ data, user, role, showToast }: { data: AppData; use
       if (relatedMobile) {
         const { sellingPrice: _sp, sellingDate: _sd, ...restMobile } = relatedMobile;
         const restoredQty = getMobileQty(relatedMobile) + (sale.quantity || 1);
+        const restoredImeis = [
+          ...getMobileImeis(relatedMobile),
+          ...(sale.soldImeis || [])
+        ];
         batch.set(doc(db, 'mobiles', relatedMobile.id), {
           ...restMobile,
           quantity: restoredQty,
+          imeis: restoredImeis,
+          imei: restoredImeis.join(', '),
           status: 'stock',
           updatedBy: user.email || '',
           updatedAt: Date.now()
@@ -2229,6 +2284,11 @@ function AccountingSection({ data, user, role, showToast }: { data: AppData; use
           কেনা: ৳{s.purchasePrice.toLocaleString('en-US')} · বিক্রি: ৳{s.sellingPrice.toLocaleString('en-US')}
           {showDate ? ` · ${s.date}` : ''}
         </p>
+        {s.soldImeis && s.soldImeis.length > 0 && (
+          <p className="font-mono text-[11px] text-slate-500 break-all">
+            IMEI: {s.soldImeis.join(', ')}
+          </p>
+        )}
       </div>
       <div className="flex items-center gap-2 shrink-0">
         <span className={`font-bold text-sm tabular-nums ${s.profit >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>
@@ -2386,7 +2446,7 @@ function MobileModal({ mobile, user, role, onClose, showToast }: any) {
   const [quantity, setQuantity] = useState(mobile ? String(getMobileQty(mobile)) : '1');
   const [purchasePrice, setPurchasePrice] = useState(mobile ? mobile.purchasePrice.toString() : '');
   const [salePrice, setSalePrice] = useState(mobile?.salePrice ? mobile.salePrice.toString() : '');
-  const [imei, setImei] = useState(mobile ? mobile.imei : '');
+  const [imeisList, setImeisList] = useState<string[]>(() => (mobile ? getMobileImeis(mobile) : []));
   const [condition, setCondition] = useState<'নতুন' | 'ব্যবহৃত' | 'মেরামত লাগবে'>(mobile ? mobile.condition : 'নতুন');
   const [note, setNote] = useState(mobile ? mobile.note : '');
   const [purchaseDate, setPurchaseDate] = useState(mobile ? mobile.purchaseDate : getLocalDateStr());
@@ -2395,6 +2455,29 @@ function MobileModal({ mobile, user, role, onClose, showToast }: any) {
 
   const qtyPreview = Math.max(0, Math.floor(Number(quantity) || 0));
   const pricePreview = Number(purchasePrice) || 0;
+  const imeiSlotCount = Math.min(Math.max(qtyPreview, mobile ? 0 : 1), 100);
+
+  const handleImeiChange = (idx: number, val: string) => {
+    setImeisList(prev => {
+      const next = [...prev];
+      while (next.length <= idx) next.push('');
+      if (imeiSlotCount > 1 && /[\n,]/.test(val)) {
+        const parts = val.split(/[\n,]+/).map(s => s.trim()).filter(Boolean);
+        if (parts.length > 1) {
+          parts.forEach((p, offset) => {
+            const targetIdx = idx + offset;
+            if (targetIdx < imeiSlotCount) {
+              while (next.length <= targetIdx) next.push('');
+              next[targetIdx] = p;
+            }
+          });
+          return next;
+        }
+      }
+      next[idx] = val;
+      return next;
+    });
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -2410,6 +2493,10 @@ function MobileModal({ mobile, user, role, onClose, showToast }: any) {
     const parsedQty = quantity.trim() === '' ? 1 : Math.max(0, Math.floor(Number(quantity) || 0));
     const qtyNum = mobile ? parsedQty : Math.max(1, parsedQty);
     const isSoldOut = qtyNum === 0;
+    const cleanImeis = imeisList
+      .slice(0, qtyNum)
+      .map(s => s.trim())
+      .filter(Boolean);
 
     const item: MobileItem = {
       id,
@@ -2419,7 +2506,8 @@ function MobileModal({ mobile, user, role, onClose, showToast }: any) {
       quantity: qtyNum,
       purchasePrice: numericPurchase,
       salePrice: numericSale,
-      imei: imei.trim(),
+      imei: cleanImeis.join(', '),
+      imeis: cleanImeis,
       condition,
       note: note.trim(),
       purchaseDate,
@@ -2585,26 +2673,56 @@ function MobileModal({ mobile, user, role, onClose, showToast }: any) {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {imeiSlotCount > 0 && (
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1.5">IMEI নম্বর (ঐচ্ছিক)</label>
-                <input
-                  type="text"
-                  placeholder="IMEI লিখুন"
-                  value={imei}
-                  onChange={(e) => setImei(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-300 rounded-2xl p-3.5 text-base font-medium"
-                />
+                <div className="flex justify-between items-center mb-1.5">
+                  <label className="text-xs font-bold text-slate-700">
+                    {imeiSlotCount > 1 ? `প্রতিটি মোবাইলের IMEI নম্বর (${imeiSlotCount}টি, ঐচ্ছিক)` : 'IMEI নম্বর (ঐচ্ছিক)'}
+                  </label>
+                  {imeiSlotCount > 1 && (
+                    <span className="text-[11px] text-slate-500">ক্রেতা এটি দেখতে পারবে না</span>
+                  )}
+                </div>
+                {imeiSlotCount === 1 ? (
+                  <input
+                    type="text"
+                    placeholder="IMEI লিখুন"
+                    value={imeisList[0] || ''}
+                    onChange={(e) => handleImeiChange(0, e.target.value)}
+                    className="w-full bg-slate-50 border border-slate-300 rounded-2xl p-3.5 text-base font-mono"
+                  />
+                ) : (
+                  <div className="bg-slate-50/80 border border-slate-200 rounded-2xl p-3 space-y-2">
+                    {Array.from({ length: imeiSlotCount }).map((_, idx) => (
+                      <div key={idx} className="flex items-center gap-2">
+                        <span className="text-xs font-bold text-slate-500 w-7 text-right shrink-0 tabular-nums">
+                          #{idx + 1}
+                        </span>
+                        <input
+                          type="text"
+                          placeholder={`মোবাইল ${idx + 1}-এর IMEI লিখুন`}
+                          value={imeisList[idx] || ''}
+                          onChange={(e) => handleImeiChange(idx, e.target.value)}
+                          className="flex-1 bg-white border border-slate-300 rounded-xl px-3 py-2.5 text-sm font-mono min-h-[42px]"
+                        />
+                      </div>
+                    ))}
+                    {qtyPreview > 100 && (
+                      <p className="text-[11px] text-amber-700 font-medium pt-1">সর্বোচ্চ ১০০টি IMEI বক্স দেখানো হচ্ছে।</p>
+                    )}
+                  </div>
+                )}
               </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1.5">কেনার তারিখ</label>
-                <input
-                  type="date"
-                  value={purchaseDate}
-                  onChange={(e) => setPurchaseDate(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-300 rounded-2xl p-3.5 text-base font-medium"
-                />
-              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1.5">কেনার তারিখ</label>
+              <input
+                type="date"
+                value={purchaseDate}
+                onChange={(e) => setPurchaseDate(e.target.value)}
+                className="w-full bg-slate-50 border border-slate-300 rounded-2xl p-3.5 text-base font-medium"
+              />
             </div>
 
             <div>
@@ -2917,22 +3035,80 @@ function PartModal({ part, user, onClose, showToast }: any) {
 function SellMobileModal({ mobile, qty, setQty, price, setPrice, date, setDate, user, role, onClose, setLastSaleSuccessModal, showToast }: any) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const availQty = Math.max(1, getMobileQty(mobile));
+  const availImeis = getMobileImeis(mobile);
+  const [selectedImeiIndices, setSelectedImeiIndices] = useState<number[]>(() =>
+    availQty === 1 && availImeis.length === 1 ? [0] : []
+  );
+  const [imeiSearch, setImeiSearch] = useState('');
+  const [qtyManual, setQtyManual] = useState(false);
+
   const qtyNum = Math.min(availQty, Math.max(1, Math.floor(Number(qty) || 1)));
   const unitPriceNum = Number(price) || 0;
   const totalSelling = qtyNum * unitPriceNum;
   const totalCost = qtyNum * mobile.purchasePrice;
   const profit = totalSelling - totalCost;
+  const unrecordedStock = Math.max(0, availQty - availImeis.length);
+
+  const toggleImeiSelection = (idx: number) => {
+    setSelectedImeiIndices(prev => {
+      let next: number[];
+      if (prev.includes(idx)) {
+        next = prev.filter(i => i !== idx);
+      } else if (availQty === 1) {
+        next = [idx];
+      } else {
+        next = [...prev, idx];
+      }
+      if (!qtyManual && availQty > 1) {
+        setQty(String(Math.min(availQty, Math.max(1, next.length))));
+      }
+      return next;
+    });
+  };
+
+  const handleQtyChange = (val: string) => {
+    setQtyManual(true);
+    setQty(val);
+    const parsed = Math.min(availQty, Math.max(1, Math.floor(Number(val) || 1)));
+    setSelectedImeiIndices(prev => (prev.length > parsed ? prev.slice(0, parsed) : prev));
+  };
+
+  const filteredImeiItems = availImeis
+    .map((im, idx) => ({ im, idx }))
+    .filter(({ im }) => !imeiSearch.trim() || im.toLowerCase().includes(imeiSearch.trim().toLowerCase()));
 
   const handleConfirm = async () => {
     if (isSubmitting) return;
+
+    if (selectedImeiIndices.length > qtyNum) {
+      showToast(`আপনি ${qtyNum}টি মোবাইলের জন্য সর্বোচ্চ ${qtyNum}টি IMEI নির্বাচন করতে পারবেন`, true);
+      return;
+    }
+
+    const unselectedUnits = qtyNum - selectedImeiIndices.length;
+    if (availImeis.length > 0 && unselectedUnits > unrecordedStock) {
+      showToast(
+        qtyNum === 1
+          ? 'কোন IMEI-এর মোবাইল বিক্রি হচ্ছে তা নির্বাচন করুন!'
+          : `বিক্রির জন্য কমপক্ষে ${qtyNum - unrecordedStock}টি IMEI নির্বাচন করুন!`,
+        true
+      );
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const remainingQty = Math.max(0, availQty - qtyNum);
       const isSoldOut = remainingQty === 0;
+      const selectedSet = new Set(selectedImeiIndices);
+      const soldImeis = selectedImeiIndices.map(i => availImeis[i]).filter(Boolean);
+      const remainingImeis = availImeis.filter((_, idx) => !selectedSet.has(idx));
 
       const updatedMobile: MobileItem = {
         ...mobile,
         quantity: remainingQty,
+        imeis: remainingImeis,
+        imei: remainingImeis.join(', '),
         status: isSoldOut ? 'sold' : 'stock',
         sellingPrice: unitPriceNum,
         sellingDate: date,
@@ -2948,6 +3124,7 @@ function SellMobileModal({ mobile, qty, setQty, price, setPrice, date, setDate, 
         purchasePrice: totalCost,
         sellingPrice: totalSelling,
         quantity: qtyNum,
+        ...(soldImeis.length > 0 ? { soldImeis } : {}),
         profit,
         date,
         soldBy: { email: user.email, name: user.displayName || user.email },
@@ -2964,13 +3141,14 @@ function SellMobileModal({ mobile, qty, setQty, price, setPrice, date, setDate, 
         delete catalogUpdate.soldAt;
       }
 
+      const imeiSummary = soldImeis.length > 0 ? ` [IMEI: ${soldImeis.join(', ')}]` : '';
       const activity: ActivityLog = {
         id: 'act_' + Date.now(),
         by: user.email,
         byName: user.displayName || user.email,
         role: role === 'owner' ? 'owner' : 'admin',
         action: 'মোবাইল বিক্রি',
-        itemName: qtyNum > 1 ? `${mobile.model} (${qtyNum} টি)` : mobile.model,
+        itemName: (qtyNum > 1 ? `${mobile.model} (${qtyNum} টি)` : mobile.model) + imeiSummary,
         amount: totalSelling,
         at: serverTimestamp()
       };
@@ -2984,7 +3162,7 @@ function SellMobileModal({ mobile, qty, setQty, price, setPrice, date, setDate, 
 
       onClose();
       setLastSaleSuccessModal({
-        text: qtyNum > 1 ? `${mobile.model} (${qtyNum} টি) বিক্রি সফল!` : `${mobile.model} বিক্রি সফল!`,
+        text: (qtyNum > 1 ? `${mobile.model} (${qtyNum} টি) বিক্রি সফল!` : `${mobile.model} বিক্রি সফল!`) + (soldImeis.length > 0 ? ` (IMEI: ${soldImeis.join(', ')})` : ''),
         profit
       });
     } catch (e) {
@@ -2995,41 +3173,117 @@ function SellMobileModal({ mobile, qty, setQty, price, setPrice, date, setDate, 
 
   return (
     <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl p-5 sm:p-6 pb-[max(1.5rem,env(safe-area-inset-bottom,1.5rem))] sm:pb-6 shadow-2xl space-y-4 animate-slide-up">
-        <div className="w-10 h-1.5 bg-slate-300 rounded-full mx-auto sm:hidden" aria-hidden="true" />
-        <div className="space-y-1 border-b border-slate-100 pb-3">
-          <h2 className="text-lg font-bold text-slate-900">মোবাইল বিক্রি কনফার্ম করুন</h2>
-          <p className="text-xs text-slate-600 tabular-nums">
-            {mobile.model} ({mobile.ram}/{mobile.storage}) · স্টক: {availQty} টি · কেনা: ৳{mobile.purchasePrice.toLocaleString('en-US')}
-          </p>
-        </div>
-
-        <div className={availQty > 1 ? 'grid grid-cols-2 gap-3' : ''}>
-          {availQty > 1 && (
+      <div className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl animate-slide-up">
+        <div className="px-5 pt-4 pb-3 border-b border-slate-100 shrink-0 space-y-2">
+          <div className="w-10 h-1.5 bg-slate-300 rounded-full mx-auto sm:hidden" aria-hidden="true" />
+          <div className="flex justify-between items-start gap-2">
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">পরিমাণ (সর্বোচ্চ {availQty})</label>
-              <input type="number" min="1" max={availQty} inputMode="numeric" value={qty} onChange={(e) => setQty(e.target.value)} className="w-full bg-slate-50 border border-slate-300 rounded-2xl p-3.5 text-base font-bold tabular-nums" />
+              <h2 className="text-lg font-bold text-slate-900">মোবাইল বিক্রি কনফার্ম করুন</h2>
+              <p className="text-xs text-slate-600 tabular-nums mt-0.5">
+                {mobile.model} ({mobile.ram}/{mobile.storage}) · স্টক: {availQty} টি · কেনা: ৳{mobile.purchasePrice.toLocaleString('en-US')}
+              </p>
             </div>
-          )}
-          <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1.5">{availQty > 1 ? 'প্রতি পিস দাম (৳)' : 'বিক্রির দাম (৳)'}</label>
-            <input type="number" inputMode="numeric" value={price} onChange={(e) => setPrice(e.target.value)} className="w-full bg-slate-50 border border-slate-300 rounded-2xl p-3.5 text-lg font-bold text-emerald-700 tabular-nums" />
+            <button type="button" onClick={onClose} aria-label="বন্ধ করুন" className="p-2 bg-slate-100 hover:bg-slate-200 rounded-full min-h-[40px] min-w-[40px] flex items-center justify-center shrink-0">
+              <X className="w-4 h-4" />
+            </button>
           </div>
         </div>
 
-        <div>
-          <label className="block text-xs font-bold text-slate-700 mb-1.5">বিক্রির তারিখ</label>
-          <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="w-full bg-slate-50 border border-slate-300 rounded-2xl p-3.5 text-base" />
+        <div className="overflow-y-auto flex-1 px-5 py-4 space-y-4">
+          {availImeis.length > 0 && (
+            <div className="bg-blue-50/70 border border-blue-200 rounded-2xl p-3 space-y-2.5">
+              <div className="flex justify-between items-center gap-2">
+                <label className="text-xs font-bold text-blue-950">
+                  কোন IMEI-এর মোবাইল বিক্রি হয়েছে? *
+                </label>
+                <span className="text-[11px] font-bold text-blue-800 tabular-nums shrink-0">
+                  নির্বাচিত: {selectedImeiIndices.length}/{availImeis.length}
+                </span>
+              </div>
+
+              {availImeis.length > 4 && (
+                <div className="relative">
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 pointer-events-none" />
+                  <input
+                    type="text"
+                    placeholder="IMEI খুঁজুন..."
+                    value={imeiSearch}
+                    onChange={(e) => setImeiSearch(e.target.value)}
+                    className="w-full bg-white pl-8 pr-3 py-2 rounded-xl border border-slate-300 text-xs font-mono"
+                  />
+                </div>
+              )}
+
+              <div className="space-y-1.5 max-h-44 overflow-y-auto pr-0.5">
+                {filteredImeiItems.length === 0 ? (
+                  <p className="text-xs text-slate-500 text-center py-2">কোনো IMEI মেলেনি</p>
+                ) : (
+                  filteredImeiItems.map(({ im, idx }) => {
+                    const isSelected = selectedImeiIndices.includes(idx);
+                    return (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => toggleImeiSelection(idx)}
+                        className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-left transition-all min-h-[42px] ${
+                          isSelected
+                            ? 'bg-blue-900 text-white border-blue-900 shadow-sm'
+                            : 'bg-white text-slate-800 border-slate-200 hover:border-blue-400'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className={`text-[11px] font-bold px-1.5 py-0.5 rounded tabular-nums shrink-0 ${
+                            isSelected ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
+                          }`}>
+                            #{idx + 1}
+                          </span>
+                          <span className="font-mono text-xs sm:text-sm font-semibold truncate">{im}</span>
+                        </div>
+                        <span className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 border ${
+                          isSelected ? 'bg-emerald-500 border-emerald-400 text-white' : 'border-slate-300 bg-slate-50'
+                        }`}>
+                          {isSelected && <Check className="w-3.5 h-3.5" />}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+              {unrecordedStock > 0 && (
+                <p className="text-[11px] text-slate-600">
+                  * আরও {unrecordedStock}টি মোবাইলের IMEI লেখা নেই — সেগুলো বিক্রি করলে IMEI না বেছেও বিক্রি করা যাবে।
+                </p>
+              )}
+            </div>
+          )}
+
+          <div className={availQty > 1 ? 'grid grid-cols-2 gap-3' : ''}>
+            {availQty > 1 && (
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">পরিমাণ (সর্বোচ্চ {availQty})</label>
+                <input type="number" min="1" max={availQty} inputMode="numeric" value={qty} onChange={(e) => handleQtyChange(e.target.value)} className="w-full bg-slate-50 border border-slate-300 rounded-2xl p-3.5 text-base font-bold tabular-nums" />
+              </div>
+            )}
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1.5">{availQty > 1 ? 'প্রতি পিস দাম (৳)' : 'বিক্রির দাম (৳)'}</label>
+              <input type="number" inputMode="numeric" value={price} onChange={(e) => setPrice(e.target.value)} className="w-full bg-slate-50 border border-slate-300 rounded-2xl p-3.5 text-lg font-bold text-emerald-700 tabular-nums" />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1.5">বিক্রির তারিখ</label>
+            <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="w-full bg-slate-50 border border-slate-300 rounded-2xl p-3.5 text-base" />
+          </div>
+
+          <div className={`p-3 rounded-2xl text-sm font-bold text-center tabular-nums ${profit >= 0 ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'}`}>
+            {qtyNum > 1 ? `মোট: ৳${totalSelling.toLocaleString('en-US')} · ` : ''}
+            {profit >= 0 ? `সম্ভাব্য লাভ: +৳${profit.toLocaleString('en-US')}` : `সম্ভাব্য লোকসান: -৳${Math.abs(profit).toLocaleString('en-US')}`}
+          </div>
         </div>
 
-        <div className={`p-3 rounded-2xl text-sm font-bold text-center tabular-nums ${profit >= 0 ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'}`}>
-          {qtyNum > 1 ? `মোট: ৳${totalSelling.toLocaleString('en-US')} · ` : ''}
-          {profit >= 0 ? `সম্ভাব্য লাভ: +৳${profit.toLocaleString('en-US')}` : `সম্ভাব্য লোকসান: -৳${Math.abs(profit).toLocaleString('en-US')}`}
-        </div>
-
-        <div className="flex gap-2.5 pt-1">
-          <button onClick={onClose} className="flex-1 bg-slate-200 hover:bg-slate-300 text-slate-800 py-3.5 rounded-2xl font-bold text-sm min-h-[46px]">বাতিল</button>
-          <button onClick={handleConfirm} disabled={isSubmitting} className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white py-3.5 rounded-2xl font-bold text-sm min-h-[46px] disabled:opacity-50">
+        <div className="px-5 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom,1.25rem))] sm:pb-5 border-t border-slate-100 bg-white shrink-0 flex gap-2.5">
+          <button type="button" onClick={onClose} className="flex-1 bg-slate-200 hover:bg-slate-300 text-slate-800 py-3.5 rounded-2xl font-bold text-sm min-h-[46px]">বাতিল</button>
+          <button type="button" onClick={handleConfirm} disabled={isSubmitting} className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white py-3.5 rounded-2xl font-bold text-sm min-h-[46px] disabled:opacity-50">
             {isSubmitting ? 'সেভ হচ্ছে...' : 'নিশ্চিত করুন ✓'}
           </button>
         </div>
